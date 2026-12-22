@@ -2,13 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import JsBarcode from "jsbarcode";
 import { MARKS } from "./marks";
 
 type Shipment = {
-  dr: string;
+  /** Shipment type: DR (sea) or AR (air). Picked, not typed. */
+  prefix: string;
+  /** Shipment number without the prefix, digits only. */
+  shipment: string;
   date: string;
   mark: string;
   ctn: string;
+  /** What the quantity counts: CTN (cartons) or PCS (pieces, e.g. spare parts). */
+  unit: string;
   tw: string;
   pw: string;
   nw: string;
@@ -17,10 +23,12 @@ type Shipment = {
 };
 
 const EMPTY: Shipment = {
-  dr: "",
+  prefix: "DR",
+  shipment: "",
   date: "",
   mark: "",
   ctn: "",
+  unit: "CTN",
   tw: "",
   pw: "",
   nw: "",
@@ -35,57 +43,40 @@ function today() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/** dd/mm/yyyy (or dd-mm-yy, dd.mm.yyyy) from a message -> yyyy-mm-dd. */
-function toIso(text: string) {
-  const m = text.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
-  if (!m) return "";
-  const y = m[3].length === 2 ? `20${m[3]}` : m[3];
-  return `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-}
-
 /** yyyy-mm-dd -> dd/mm/yyyy for the label and QR code. */
 function showDate(iso: string) {
   const [y, m, d] = iso.split("-");
   return y && m && d ? `${d}/${m}/${y}` : "";
 }
 
-const num = (s: string) => s.replace(/kgs?/i, "").trim();
+/** A weight is always a positive number: keeps digits and one decimal point, drops "-", "KG" and the rest. */
+const num = (s: string) => {
+  const [whole, ...dec] = s.replace(",", ".").replace(/[^\d.]/g, "").split(".");
+  return dec.length ? `${whole}.${dec.join("")}` : whole;
+};
 
-/** Reads a pasted chat message (one value per line) into the form fields. */
-function parseMessage(text: string): Shipment {
-  const out = { ...EMPTY };
-  const rest: string[] = [];
+/** Net weight = total − pallet (never below 0). Empty when there is no total weight. */
+function netWeight(tw: string, pw: string) {
+  const t = parseFloat(tw);
+  if (isNaN(t)) return "";
+  return String(+Math.max(0, t - (parseFloat(pw) || 0)).toFixed(2));
+}
 
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/\*/g, "").trim();
-    if (!line || /^[^\s:]+:$/.test(line) || /photo/i.test(line)) continue;
+/** Short key for the barcode: shipment + mark, e.g. DR1285-EM5550. Only filled when both are known. */
+const shipmentNo = (s: Shipment) => (s.shipment ? `${s.prefix}${s.shipment}` : "");
 
-    let m: RegExpMatchArray | null;
-    if ((m = line.match(/^DR\s*[-#:]?\s*(\w+)$/i))) out.dr = m[1];
-    else if ((m = line.match(/^DATE\s*:?\s*(.+)$/i))) out.date = toIso(m[1]);
-    else if ((m = line.match(/^(TL|EM|MO)\s*[-#:]?\s*(\d+(?:-\d+)?)$/i)))
-      out.mark = (m[1] + m[2]).toUpperCase();
-    else if ((m = line.match(/^CTNS?\s*:?\s*(.+)$/i))) out.ctn = m[1];
-    else if ((m = line.match(/^TW\s*:?\s*(.+)$/i))) out.tw = num(m[1]);
-    else if ((m = line.match(/^PW\s*:?\s*(.+)$/i))) out.pw = num(m[1]);
-    else if ((m = line.match(/^NW\s*:?\s*(.+)$/i))) out.nw = num(m[1]);
-    else if ((m = line.match(/^SHOP\s*:?\s*(.+)$/i))) out.shop = m[1];
-    else rest.push(line);
-  }
-
-  out.item = rest.join(" ");
-  if (!out.date) out.date = today();
-  return out;
+function barcodeText(s: Shipment) {
+  return s.shipment && s.mark ? `${shipmentNo(s)}-${s.mark}` : "";
 }
 
 function qrText(s: Shipment) {
   const kg = (v: string) => (v ? `${v} KG` : "");
   return [
     "KARAM ALARAB",
-    `DR${s.dr}`,
+    shipmentNo(s),
     `DATE ${showDate(s.date)}`,
     s.mark,
-    `CTN ${s.ctn}`,
+    `${s.unit} ${s.ctn}`,
     `TW ${kg(s.tw)}`,
     `PW ${kg(s.pw)}`,
     `NW ${kg(s.nw)}`,
@@ -97,10 +88,10 @@ function qrText(s: Shipment) {
 }
 
 const FIELDS: { key: keyof Shipment; label: string; hint: string; wide?: boolean; type?: string }[] = [
-  { key: "dr", label: "DR No.", hint: "1285" },
+  { key: "shipment", label: "Shipment no.", hint: "1285" },
   { key: "date", label: "Date", hint: "", type: "date" },
   { key: "mark", label: "Customer mark", hint: "EM5550" },
-  { key: "ctn", label: "Cartons (CTN)", hint: "102" },
+  { key: "ctn", label: "Quantity", hint: "102" },
   { key: "tw", label: "Total weight (KG)", hint: "2477" },
   { key: "pw", label: "Pallet weight (KG)", hint: "69" },
   { key: "nw", label: "Net weight (KG)", hint: "2408" },
@@ -109,7 +100,6 @@ const FIELDS: { key: keyof Shipment; label: string; hint: string; wide?: boolean
 ];
 
 export default function Home() {
-  const [pasted, setPasted] = useState("");
   const [s, setS] = useState<Shipment>(EMPTY);
   const [logoOk, setLogoOk] = useState(true);
 
@@ -121,50 +111,25 @@ export default function Home() {
 
   const set = (key: keyof Shipment, value: string) =>
     setS((prev) => {
-      const next = { ...prev, [key]: value };
-      // Net weight follows total − pallet unless it is being typed directly.
-      if (key === "tw" || key === "pw") {
-        const tw = parseFloat(next.tw);
-        const pw = parseFloat(next.pw);
-        if (!isNaN(tw) && !isNaN(pw)) next.nw = String(+(tw - pw).toFixed(2));
-      }
+      const weight = key === "tw" || key === "pw" || key === "nw";
+      const next = { ...prev, [key]: weight ? num(value) : value };
+      // Any change to total or pallet weight recalculates the net weight.
+      if (key === "tw" || key === "pw") next.nw = netWeight(next.tw, next.pw);
       return next;
     });
 
-  const hasData = Object.entries(s).some(([k, v]) => k !== "date" && v);
-  const kg = (v: string) => (v ? `${v} KG` : "—");
-
+  // Printing needs every field filled.
+  const missing = FIELDS.filter((f) => !s[f.key].trim()).map((f) => f.label);
+  const ready = missing.length === 0;
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-8 p-6 lg:flex-row lg:items-start">
       <section className="no-print flex-1 space-y-5">
         <header>
           <h1 className="text-2xl font-semibold tracking-tight">Shipment label</h1>
           <p className="text-sm text-stone-600">
-            Paste the message or fill the fields, then print. Nothing is saved.
+            Fill every field, then print. Nothing is saved.
           </p>
         </header>
-
-        <div className="space-y-2">
-          <label htmlFor="paste" className="text-sm font-medium">
-            Paste message
-          </label>
-          <textarea
-            id="paste"
-            rows={6}
-            value={pasted}
-            onChange={(e) => setPasted(e.target.value)}
-            placeholder={"DR1285\nDATE 22/12/2026\nEM5550\nCTN 102\nTW 2477 KG\n…"}
-            className="w-full rounded-lg border border-stone-300 bg-white p-3 font-mono text-sm outline-none focus:border-stone-900"
-          />
-          <button
-            type="button"
-            onClick={() => setS(parseMessage(pasted))}
-            disabled={!pasted.trim()}
-            className="rounded-lg border border-stone-900 px-4 py-2 text-sm font-medium hover:bg-stone-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Fill fields from message
-          </button>
-        </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {FIELDS.map((f) => (
@@ -174,10 +139,51 @@ export default function Home() {
               </label>
               {f.key === "mark" ? (
                 <MarkPicker id={f.key} value={s.mark} onChange={(v) => set("mark", v)} placeholder={f.hint} />
+              ) : f.key === "shipment" ? (
+                <div className="flex gap-2">
+                  <select
+                    aria-label="Shipment type"
+                    value={s.prefix}
+                    onChange={(e) => set("prefix", e.target.value)}
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-2 text-sm outline-none focus:border-stone-900"
+                  >
+                    <option value="DR">DR</option>
+                    <option value="AR">AR</option>
+                  </select>
+                  <input
+                    id={f.key}
+                    inputMode="numeric"
+                    value={s.shipment}
+                    onChange={(e) => set("shipment", e.target.value.replace(/\D/g, ""))}
+                    placeholder={f.hint}
+                    className="w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-stone-900"
+                  />
+                </div>
+              ) : f.key === "ctn" ? (
+                <div className="flex gap-2">
+                  <input
+                    id={f.key}
+                    inputMode="numeric"
+                    value={s.ctn}
+                    onChange={(e) => set("ctn", e.target.value)}
+                    placeholder={f.hint}
+                    className="w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-stone-900"
+                  />
+                  <select
+                    aria-label="Quantity unit"
+                    value={s.unit}
+                    onChange={(e) => set("unit", e.target.value)}
+                    className="rounded-lg border border-stone-300 bg-white px-2 py-2 text-sm outline-none focus:border-stone-900"
+                  >
+                    <option value="CTN">CTN</option>
+                    <option value="PCS">PCS</option>
+                  </select>
+                </div>
               ) : (
                 <input
                   id={f.key}
                   type={f.type ?? "text"}
+                  inputMode={f.key === "tw" || f.key === "pw" || f.key === "nw" ? "decimal" : undefined}
                   value={s[f.key]}
                   onChange={(e) => set(f.key, e.target.value)}
                   placeholder={f.hint}
@@ -188,17 +194,22 @@ export default function Home() {
           ))}
         </div>
 
+        {parseFloat(s.pw) > parseFloat(s.tw) && (
+          <p className="text-sm text-amber-700">Pallet weight is more than the total weight. Check both values.</p>
+        )}
         {s.mark && !MARKS.includes(s.mark) && (
           <p className="text-sm text-amber-700">
             {s.mark} is not in the known marks list. Check it for a typing mistake.
           </p>
         )}
 
+        {!ready && <p className="text-sm text-stone-600">To print, fill: {missing.join(", ")}.</p>}
+
         <div className="flex gap-3">
           <button
             type="button"
             onClick={() => window.print()}
-            disabled={!hasData}
+            disabled={!ready}
             className="rounded-lg bg-stone-900 px-6 py-2.5 text-sm font-semibold text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Print label
@@ -207,7 +218,6 @@ export default function Home() {
             type="button"
             onClick={() => {
               setS({ ...EMPTY, date: today() });
-              setPasted("");
             }}
             className="rounded-lg px-4 py-2.5 text-sm font-medium text-stone-600 hover:text-stone-900"
           >
@@ -216,54 +226,126 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="label mx-auto w-[100mm] shrink-0 border-2 border-black bg-white text-black shadow-xl">
-        <div className="flex items-center gap-3 border-b-2 border-black p-3">
-          {logoOk && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src="/logo.png"
-              alt=""
-              onError={() => setLogoOk(false)}
-              className="h-14 w-auto max-w-[40%] object-contain"
-            />
-          )}
-          <div className="text-xl leading-tight font-bold tracking-wide">KARAM ALARAB</div>
-        </div>
+      <Label s={s} logoOk={logoOk} onLogoError={() => setLogoOk(false)} ready={ready} />
+    </main>
+  );
+}
 
-        <div className="grid grid-cols-2 border-b-2 border-black">
-          <Cell label="DR" value={s.dr ? `DR${s.dr}` : "—"} big />
-          <Cell label="Mark" value={s.mark || "—"} big left />
-        </div>
+function Label({
+  s,
+  logoOk,
+  onLogoError,
+  ready,
+}: {
+  s: Shipment;
+  logoOk: boolean;
+  onLogoError: () => void;
+  /** False while fields are missing: the label then stays off paper, even with the browser's own print. */
+  ready: boolean;
+}) {
+  const kg = (v: string) => (v ? `${v} KG` : "—");
+  return (
+    <section
+      className={`label mx-auto w-[100mm] shrink-0 border-2 border-black bg-white text-black shadow-xl ${ready ? "" : "no-print"}`}
+    >
+      <div className="flex items-center gap-3 border-b-2 border-black p-3">
+        {logoOk && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src="/logo.png"
+            alt=""
+            onError={onLogoError}
+            className="h-14 w-auto max-w-[40%] object-contain"
+          />
+        )}
+        <div className="text-xl leading-tight font-bold tracking-wide">KARAM ALARAB</div>
+      </div>
 
-        <div className="grid grid-cols-2 border-b-2 border-black">
-          <Cell label="Date" value={showDate(s.date) || "—"} />
-          <Cell label="CTN" value={s.ctn || "—"} left />
-        </div>
+      <div className="grid grid-cols-2 border-b-2 border-black">
+        <Cell label="Shipment" value={shipmentNo(s) || "—"} big />
+        <Cell label="Mark" value={s.mark || "—"} big left />
+      </div>
 
-        <div className="grid grid-cols-3 border-b-2 border-black">
-          <Cell label="TW" value={kg(s.tw)} />
-          <Cell label="PW" value={kg(s.pw)} left />
-          <Cell label="NW" value={kg(s.nw)} left />
-        </div>
+      <div className="grid grid-cols-2 border-b-2 border-black">
+        <Cell label="Date" value={showDate(s.date) || "—"} />
+        <Cell label={s.unit} value={s.ctn || "—"} left />
+      </div>
 
-        <div className="border-b-2 border-black">
-          <Cell label="Shop" value={s.shop || "—"} />
-        </div>
-        <div className="border-b-2 border-black">
-          <Cell label="Item" value={s.item || "—"} />
-        </div>
+      <div className="grid grid-cols-3 border-b-2 border-black">
+        <Cell label="TW" value={kg(s.tw)} />
+        <Cell label="PW" value={kg(s.pw)} left />
+        <Cell label="NW" value={kg(s.nw)} left />
+      </div>
 
-        <div className="flex justify-center p-4">
-          {/* Level H keeps the code readable with the centre covered by the K. */}
-          <div className="relative">
-            <QRCodeSVG value={qrText(s)} size={200} level="H" marginSize={0} />
-            <div className="absolute top-1/2 left-1/2 flex h-11 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center bg-white text-4xl leading-none font-black">
-              K
-            </div>
+      <div className="border-b-2 border-black">
+        <Cell label="Shop" value={s.shop || "—"} />
+      </div>
+      <div className="border-b-2 border-black">
+        <Cell label="Item" value={s.item || "—"} />
+      </div>
+
+      {/* Level H keeps the code readable with the centre covered by the K. */}
+      <div className="flex justify-center border-b-2 border-black p-3">
+        <div className="relative">
+          <QRCodeSVG value={qrText(s)} size={150} level="H" marginSize={0} />
+          <div className="absolute top-1/2 left-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center bg-white text-3xl leading-none font-black">
+            K
           </div>
         </div>
-      </section>
-    </main>
+      </div>
+
+      {/* Barcode last, at the bottom of the label, as on a standard logistic label. */}
+      <Barcode value={barcodeText(s)} />
+    </section>
+  );
+}
+
+/** Width of the narrowest bar. 0.4 mm reads reliably with handheld scanners and fits a 100 mm label. */
+const BAR_MM = 0.4;
+
+/** Code 128 barcode of the short key, with the same text printed underneath. */
+function Barcode({ value }: { value: string }) {
+  let bits = "";
+  if (value) {
+    try {
+      const out: { encodings?: { data: string }[] } = {};
+      JsBarcode(out, value, { format: "CODE128" });
+      bits = (out.encodings ?? []).map((e) => e.data).join("");
+    } catch {
+      // Characters Code 128 cannot hold (for example Arabic letters): no barcode is drawn.
+    }
+  }
+
+  if (!bits) {
+    return <div className="px-3 py-4 text-center text-xs">Barcode appears when shipment no. and mark are filled</div>;
+  }
+
+  // Merge neighbouring black modules into one bar each.
+  const bars: { x: number; w: number }[] = [];
+  for (let i = 0; i < bits.length; i++) {
+    if (bits[i] !== "1") continue;
+    const last = bars[bars.length - 1];
+    if (last && last.x + last.w === i) last.w++;
+    else bars.push({ x: i, w: 1 });
+  }
+
+  return (
+    // 6.5 mm of empty space on each side is the quiet zone a scanner needs.
+    <div className="flex flex-col items-center px-[6.5mm] py-3">
+      <svg
+        viewBox={`0 0 ${bits.length} 1`}
+        preserveAspectRatio="none"
+        shapeRendering="crispEdges"
+        style={{ width: `${bits.length * BAR_MM}mm`, height: "20mm" }}
+        role="img"
+        aria-label={`Barcode ${value}`}
+      >
+        {bars.map((b) => (
+          <rect key={b.x} x={b.x} y={0} width={b.w} height={1} fill="#000" />
+        ))}
+      </svg>
+      <div className="mt-1 font-mono text-sm font-bold tracking-widest">{value}</div>
+    </div>
   );
 }
 
