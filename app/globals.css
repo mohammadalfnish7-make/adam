@@ -20,6 +20,16 @@ body {
   .no-print {
     display: none !important;
   }
+  /* "Print QR code only": everything on the label except the QR code stays off paper. */
+  body.qr-only .label {
+    border: 0 !important;
+  }
+  body.qr-only .label > :not(.qr-block) {
+    display: none !important;
+  }
+  body.qr-only .qr-block {
+    border: 0 !important;
+  }
   .label {
     box-shadow: none !important;
     margin: 0 auto !important;

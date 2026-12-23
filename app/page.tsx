@@ -118,6 +118,13 @@ export default function Home() {
       return next;
     });
 
+  /** Prints the QR code alone: the page is marked for the print, then unmarked when the dialog closes. */
+  const printQrOnly = () => {
+    document.body.classList.add("qr-only");
+    window.addEventListener("afterprint", () => document.body.classList.remove("qr-only"), { once: true });
+    window.print();
+  };
+
   // Printing needs every field filled.
   const missing = FIELDS.filter((f) => !s[f.key].trim()).map((f) => f.label);
   const ready = missing.length === 0;
@@ -205,7 +212,7 @@ export default function Home() {
 
         {!ready && <p className="text-sm text-stone-600">To print, fill: {missing.join(", ")}.</p>}
 
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button
             type="button"
             onClick={() => window.print()}
@@ -213,6 +220,14 @@ export default function Home() {
             className="rounded-lg bg-stone-900 px-6 py-2.5 text-sm font-semibold text-white hover:bg-stone-700 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Print label
+          </button>
+          <button
+            type="button"
+            onClick={printQrOnly}
+            disabled={!ready}
+            className="rounded-lg border border-stone-900 px-6 py-2.5 text-sm font-semibold hover:bg-stone-900 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Print QR code only
           </button>
           <button
             type="button"
@@ -285,7 +300,7 @@ function Label({
       </div>
 
       {/* Level H keeps the code readable with the centre covered by the K. */}
-      <div className="flex justify-center border-b-2 border-black p-3">
+      <div className="qr-block flex justify-center border-b-2 border-black p-3">
         <div className="relative">
           <QRCodeSVG value={qrText(s)} size={150} level="H" marginSize={0} />
           <div className="absolute top-1/2 left-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center bg-white text-3xl leading-none font-black">
