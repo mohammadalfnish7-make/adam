@@ -11,6 +11,12 @@ services:
       NODE_ENV: production
       HOSTNAME: 0.0.0.0
       PORT: "3000"
+      STORAGE_DIR: ${STORAGE_DIR:-./storage}
+      # First start only: creates the admin account. Set ADMIN_PASSWORD in Coolify before deploying.
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    volumes:
+      - adam-storage:/app/storage
     restart: unless-stopped
     healthcheck:
       test:
@@ -24,3 +30,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+volumes:
+  adam-storage:
